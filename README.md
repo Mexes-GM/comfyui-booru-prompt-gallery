@@ -46,7 +46,18 @@ If ComfyUI is started with `--enable-cors-header`, or a later ComfyUI version ch
 1. Open the workflow in ComfyUI.
 2. Click Use in Booru Prompt Gallery in the top bar, next to Run. You can also open the ComfyUI menu (the logo at the top left) and choose File, then Use in Booru Prompt Gallery.
 
-ComfyUI shows a message when the workflow is ready, and the gallery's ComfyUI panel lists it under the name of the workflow tab. The workflow stays on your computer: the pack saves it in ComfyUI's user folder, and the gallery page in your browser reads it from your ComfyUI. Clicking the button again for a workflow with the same name replaces the earlier copy. The workflow needs at least one output node, such as Save Image or Preview Image.
+ComfyUI shows a message when the workflow is ready, and the gallery's ComfyUI panel lists it under the name of the workflow tab. The workflow stays on your computer: the pack saves it in ComfyUI's user folder, and the gallery page in your browser reads it from your ComfyUI. The workflow needs at least one output node, such as Save Image or Preview Image.
+
+### Keeping it up to date
+
+A workflow added this way stays linked to its file. Each time you save it in ComfyUI (Ctrl+S), the pack sends the saved version to the gallery, and an open gallery tab picks it up on its own. Renaming the file keeps the link. Saving a copy with Save As starts a new, unlinked workflow; click Use in Booru Prompt Gallery on it to add it too.
+
+Two settings, under Settings, Booru Prompt Gallery:
+
+- Update the gallery's copy when you save (on by default).
+- Also update it while you edit, before saving (off by default). The open workflow is sent 2 seconds after each change.
+
+Only the workflow in the open tab can be sent, because ComfyUI converts the graph from the canvas. Saving a workflow that is not the open tab does not update it.
 
 ## Allowed origins
 
@@ -81,10 +92,12 @@ Every route is also available under `/api/booru_bridge/...`.
 
 | Route | Description |
 | --- | --- |
-| `GET /booru_bridge/info` | `{"version", "origins", "middleware"}`. `middleware` is `ok`, `already` or `missing`. |
-| `GET /booru_bridge/workflows` | `{"workflows": [{"id", "name", "updated"}]}`, newest first. |
-| `GET /booru_bridge/workflows/{id}` | `{"id", "name", "updated", "ui", "api"}`, or 404. |
-| `POST /booru_bridge/workflows` | Body `{"name", "ui", "api"}`. Saves a workflow; a workflow with the same name is overwritten. Returns `{"id", "name", "updated"}`. |
+| `GET /booru_bridge/info` | `{"version", "origins", "middleware", "features"}`. `middleware` is `ok`, `already` or `missing`. `features` lists what this version supports; `sync` means the rest of this table. |
+| `GET /booru_bridge/workflows` | `{"workflows": [{"id", "name", "updated", "hash"}]}`, newest first. ComfyUI's own page also gets `path`, the workflow file a record is linked to. |
+| `GET /booru_bridge/workflows/{id}` | `{"id", "name", "updated", "hash", "ui", "api"}`, or 404. |
+| `POST /booru_bridge/workflows` | Body `{"name", "ui", "api"}`, plus optional `id` and `path`. With `id`, that workflow is replaced and keeps its id; without it, a workflow with the same name is replaced. With `id` and no `api`, only the name and path change. Returns `{"id", "name", "updated", "hash", "changed"}`. |
+
+`hash` identifies the API graph: it changes when any node or value changes. `updated` moves only when the name or the graph changes, and `changed` says whether it did. When it did, the pack sends `booru_bridge.workflow_updated` with `{"id", "name", "updated", "hash"}` over ComfyUI's websocket (`/ws`) to every connected client, so the gallery learns about a save without asking.
 
 `api` is a ComfyUI API-format prompt: a non-empty object whose values each have a `class_type`. `ui` is the editor graph, or `null`. `name` is 1 to 120 characters. Bodies over 20 MB are rejected. Errors are JSON: `{"error": "..."}`.
 
@@ -109,6 +122,8 @@ The integration tests start their own ComfyUI on port 8191, on the CPU, with onl
 ```
 COMFYUI_PATH=/path/to/ComfyUI .venv/Scripts/python -m pytest -m integration
 ```
+
+The test hides the GPUs from that ComfyUI. ROCm builds of PyTorch abort when no GPU is visible; set `COMFYUI_TEST_HIDE_GPU=0` there (ComfyUI still runs with `--cpu`).
 
 ComfyUI is started with `COMFYUI_PYTHON` if set, otherwise with the `.venv` inside the ComfyUI folder, otherwise with the Python running pytest. This repository's folder must be named `comfyui-booru-prompt-gallery`, because the test loads it by that name, and the ComfyUI folder must not already have this pack in its own `custom_nodes`, or ComfyUI loads that copy instead. The tests fail if port 8191 is already in use.
 
