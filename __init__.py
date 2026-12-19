@@ -24,7 +24,10 @@ try:
     _user_dir = folder_paths.get_user_directory()
     _allowed = build_allowed(_user_dir)
     _status = install(PromptServer.instance.app, _allowed)
-    register(PromptServer.instance.routes, BridgeState(_allowed, _status, _user_dir))
+    def _notify(event, data):
+        PromptServer.instance.send_sync(event, data)
+
+    register(PromptServer.instance.routes, BridgeState(_allowed, _status, _user_dir, notify=_notify))
 except Exception:
     log.exception("comfyui-booru-prompt-gallery could not start the bridge; it is disabled.")
 

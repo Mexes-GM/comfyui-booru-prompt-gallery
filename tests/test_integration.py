@@ -6,6 +6,7 @@ own .venv, else the interpreter running pytest.
 """
 import asyncio
 import json
+import re
 import os
 import socket
 import subprocess
@@ -37,6 +38,7 @@ COMFY_DIR = _comfy_dir()
 PORT = 8191
 BASE = f"http://127.0.0.1:{PORT}"
 REPO = Path(__file__).resolve().parent.parent
+REPO_VERSION = re.search(r'^version = "([^"]+)"', (REPO / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
 
 VERCEL = "https://booru-prompt-gallery.vercel.app"
 EXTRA = "https://extra.example"
@@ -77,11 +79,18 @@ def comfy(tmp_path_factory):
         _comfy_python(COMFY_DIR), "main.py", "--listen", "127.0.0.1", "--port", str(PORT), "--cpu",
         "--disable-all-custom-nodes", "--whitelist-custom-nodes", "comfyui-booru-prompt-gallery",
         "--extra-model-paths-config", str(tmp / "extra.yaml"),
+        # Its own base directory: a copy of this add-on installed in that ComfyUI's custom_nodes
+        # (same folder name, so the whitelist matches it too) must not load instead of the repo.
+        "--base-directory", str(tmp),
         "--temp-directory", str(tmp / "temp"), "--output-directory", str(tmp / "output"),
         "--input-directory", str(tmp / "input"), "--user-directory", str(tmp / "user"),
         "--database-url", "sqlite:///" + (tmp / "db.sqlite").as_posix(),
     ]
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1")
+    env = dict(os.environ)
+    # --cpu keeps the work off the GPU; hiding the devices as well is extra safety, but ROCm
+    # builds of torch abort when no device is visible, so COMFYUI_TEST_HIDE_GPU=0 skips it.
+    if os.environ.get("COMFYUI_TEST_HIDE_GPU", "1") != "0":
+        env.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1")
     logf = open(log_path, "wb")
     proc = subprocess.Popen(cmd, cwd=str(COMFY_DIR), env=env, stdout=logf, stderr=subprocess.STDOUT)
     try:
@@ -103,6 +112,10 @@ def comfy(tmp_path_factory):
             tail = log_path.read_text(errors="replace").splitlines()[-50:]
             print("\n".join(tail), file=sys.stderr)
             pytest.fail("Isolated ComfyUI did not become ready within 120 s")
+        with urllib.request.urlopen(BASE + "/booru_bridge/info", timeout=5) as r:
+            served = json.loads(r.read())
+        if served.get("version") != REPO_VERSION:
+            pytest.fail(f"ComfyUI loaded add-on {served.get('version')}, not this repo's {REPO_VERSION}")
         yield {"tmp": tmp, "log": log_path}
     finally:
         if os.name == "nt":
@@ -233,3 +246,27 @@ async def test_frontend_extension_served(comfy, http):
     assert r.status == 200
     assert "javascript" in r.headers["Content-Type"]
     assert "BooruPromptGallery.Publish" in await r.text()
+
+
+async def test_update_event_reaches_the_gallery_socket(comfy, http):
+    async with http.ws_connect(f"{BASE}/ws?clientId=sync-test", headers={"Origin": VERCEL}) as ws:
+        body = {"name": "Sync Flow", "ui": None, "api": PROMPT, "path": "workflows/Sync Flow.json"}
+        saved = await (await http.post(BASE + "/booru_bridge/workflows", json=body)).json()
+        event = None
+        deadline = time.time() + 10
+        while time.time() < deadline and event is None:
+            msg = await ws.receive(timeout=max(0.1, deadline - time.time()))
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                data = json.loads(msg.data)
+                if data["type"] == "booru_bridge.workflow_updated":
+                    event = data["data"]
+        assert event == {"id": saved["id"], "name": "Sync Flow", "updated": saved["updated"], "hash": saved["hash"]}
+
+        # The same graph again is not announced.
+        again = await (await http.post(BASE + "/booru_bridge/workflows", json={**body, "id": saved["id"]})).json()
+        assert again["changed"] is False
+        with pytest.raises(asyncio.TimeoutError):
+            while True:
+                msg = await ws.receive(timeout=1.5)
+                if msg.type == aiohttp.WSMsgType.TEXT and json.loads(msg.data)["type"] == "booru_bridge.workflow_updated":
+                    break
