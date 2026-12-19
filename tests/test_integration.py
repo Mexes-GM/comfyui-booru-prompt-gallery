@@ -6,6 +6,7 @@ own .venv, else the interpreter running pytest.
 """
 import asyncio
 import json
+import re
 import os
 import socket
 import subprocess
@@ -37,6 +38,7 @@ COMFY_DIR = _comfy_dir()
 PORT = 8191
 BASE = f"http://127.0.0.1:{PORT}"
 REPO = Path(__file__).resolve().parent.parent
+REPO_VERSION = re.search(r'^version = "([^"]+)"', (REPO / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
 
 VERCEL = "https://booru-prompt-gallery.vercel.app"
 EXTRA = "https://extra.example"
@@ -77,6 +79,9 @@ def comfy(tmp_path_factory):
         _comfy_python(COMFY_DIR), "main.py", "--listen", "127.0.0.1", "--port", str(PORT), "--cpu",
         "--disable-all-custom-nodes", "--whitelist-custom-nodes", "comfyui-booru-prompt-gallery",
         "--extra-model-paths-config", str(tmp / "extra.yaml"),
+        # Its own base directory: a copy of this add-on installed in that ComfyUI's custom_nodes
+        # (same folder name, so the whitelist matches it too) must not load instead of the repo.
+        "--base-directory", str(tmp),
         "--temp-directory", str(tmp / "temp"), "--output-directory", str(tmp / "output"),
         "--input-directory", str(tmp / "input"), "--user-directory", str(tmp / "user"),
         "--database-url", "sqlite:///" + (tmp / "db.sqlite").as_posix(),
@@ -107,6 +112,10 @@ def comfy(tmp_path_factory):
             tail = log_path.read_text(errors="replace").splitlines()[-50:]
             print("\n".join(tail), file=sys.stderr)
             pytest.fail("Isolated ComfyUI did not become ready within 120 s")
+        with urllib.request.urlopen(BASE + "/booru_bridge/info", timeout=5) as r:
+            served = json.loads(r.read())
+        if served.get("version") != REPO_VERSION:
+            pytest.fail(f"ComfyUI loaded add-on {served.get('version')}, not this repo's {REPO_VERSION}")
         yield {"tmp": tmp, "log": log_path}
     finally:
         if os.name == "nt":
